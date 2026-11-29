@@ -100,19 +100,20 @@ const S = {
 };
 
 export const ZONE_TEXT = {
-  1: L('very easy (zone 1)', 'sehr locker (Zone 1)'),
-  2: L('easy, you can chat (zone 2)', 'locker, Plaudertempo (Zone 2)'),
-  3: L('moderate, short sentences (zone 3)', 'mittel, kurze Sätze (Zone 3)'),
-  4: L('hard, a few words only (zone 4)', 'hart, nur wenige Worte (Zone 4)'),
-  5: L('very hard (zone 5)', 'sehr hart (Zone 5)'),
+  1: L('very easy', 'sehr locker'),
+  2: L('easy, you can chat', 'locker, Plaudertempo'),
+  3: L('comfortably hard, short sentences', 'angenehm hart, kurze Sätze'),
+  4: L('hard, only a few words', 'hart, nur wenige Worte'),
+  5: L('very hard', 'sehr hart'),
 };
 
 // How each zone feels, for the effort guide.
+export const EFFORT_NAME = { 1: L('Very easy', 'Sehr locker'), 2: L('Easy', 'Locker'), 3: L('Tempo', 'Tempo'), 4: L('Hard', 'Hart') };
 export const ZONE_FEEL = {
-  1: L('Very easy. Breathing barely raised; a brisk walk or very slow jog.', 'Sehr locker. Atmung kaum erhöht; zügiges Gehen oder sehr langsames Traben.'),
-  2: L('Easy. You can talk in full sentences. Most training is here.', 'Locker. Du kannst in ganzen Sätzen reden. Der Großteil des Trainings liegt hier.'),
-  3: L('Moderate, "comfortably hard". Only short sentences. Tempo work.', 'Mittel, „angenehm hart“. Nur kurze Sätze. Tempotraining.'),
-  4: L('Hard. Breathing heavily, only a few words. Short intervals only.', 'Hart. Schwer atmen, nur ein paar Worte. Nur kurze Intervalle.'),
+  1: L('Breathing barely raised; warm-ups, cool-downs and recoveries.', 'Atmung kaum erhöht; Aufwärmen, Ausklang und Erholung.'),
+  2: L('You can talk in full sentences. Most of your training is here.', 'Du kannst in ganzen Sätzen reden. Der Großteil des Trainings liegt hier.'),
+  3: L('“Comfortably hard”. Only short sentences. Tempo blocks.', '„Angenehm hart“. Nur kurze Sätze. Tempo-Abschnitte.'),
+  4: L('Breathing heavily, only a few words. Short intervals only.', 'Schwer atmen, nur ein paar Worte. Nur kurze Intervalle.'),
 };
 export const ZONE_SPEED_FACTOR = { 1: 0.9, 2: 1, 3: 1.1, 4: 1.18, 5: 1.25 };
 
@@ -611,13 +612,13 @@ function addHowTo(s) {
   const each = on.estSec ? on.estSec : null;
   const amount = (lang) => (on.m ? fmtDist(on.m, lang) : fmtSec(on.sec, lang)) + (each ? (lang === 'de' ? ` (ca. ${fmtSec(Math.round(each / 5) * 5, lang)})` : ` (about ${fmtSec(Math.round(each / 5) * 5, lang)} each)`) : '');
   const offAmount = (lang) => (off?.m ? fmtDist(off.m, lang) : off ? fmtSec(off.sec, lang) : '');
-  const target = on.pace ? `${fmtPace(on.pace)} /km` : on.kmh ? `${on.kmh} km/h` : '';
+  const target = on.pace ? `${fmtPace(on.pace - 10)}–${fmtPace(on.pace + 10)} /km` : on.kmh ? `${on.kmh - 1}–${on.kmh + 1} km/h` : '';
   const feel = { 3: L('comfortably hard, only short sentences', 'angenehm hart, nur kurze Sätze'), 4: L('breathing hard, only a few words', 'schwer atmen, nur ein paar Worte') }[on.zone] || L('', '');
   const between = off ? L(`Between: ${offAmount('en')} very slow ${s.sport === 'run' ? 'jog or walk' : 'easy spinning'}.`,
     `Dazwischen: ${offAmount('de')} ${s.sport === 'run' ? 'sehr langsam traben oder gehen' : 'locker kurbeln'}.`) : L('', '');
   const how = L(
-    `How: ${rep.n} efforts of ${amount('en')}${target ? ` at about ${target}` : ''} (zone ${on.zone}: ${feel.en}). ${between.en} Aim for the same pace on every rep; the last should feel hard but doable.`,
-    `So geht’s: ${rep.n} Abschnitte à ${amount('de')}${target ? ` mit etwa ${target}` : ''} (Zone ${on.zone}: ${feel.de}). ${between.de} Jede Wiederholung gleich schnell; die letzte soll hart, aber machbar sein.`,
+    `How: ${rep.n} efforts of ${amount('en')}${target ? ` at ${target}` : ''} (${feel.en}). ${between.en} Aim for the same pace on every rep; the last should feel hard but doable.`,
+    `So geht’s: ${rep.n} Abschnitte à ${amount('de')}${target ? ` mit ${target}` : ''} (${feel.de}). ${between.de} Jede Wiederholung gleich schnell; die letzte soll hart, aber machbar sein.`,
   );
   s.how = how;
 }
@@ -726,7 +727,11 @@ export function stepText(st, lang = 'en', equip = 'none') {
   if (st.t === 'rest') return `${lang === 'de' ? 'Pause' : 'Rest'} ${fmtSec(st.sec, lang)}`;
   const amount = st.m ? fmtDist(st.m, lang) : fmtSec(st.sec, lang);
   const zone = st.zone ? ZONE_TEXT[st.zone][lang] : '';
-  const speed = st.pace ? `~${fmtPace(st.pace)} /km` : st.kmh ? `~${st.kmh} km/h` : st.pace100 ? `~${fmtPace(st.pace100)} /100 m` : '';
+  // Same ranges the watch uses: pace ± 10 s/km, speed ± 1 km/h (recoveries just show a guide).
+  const speed = st.pace
+    ? (st.t === 'recovery' ? `~${fmtPace(st.pace)} /km` : `${fmtPace(st.pace - 10)}–${fmtPace(st.pace + 10)} /km`)
+    : st.kmh ? (st.t === 'recovery' ? `~${st.kmh} km/h` : `${st.kmh - 1}–${st.kmh + 1} km/h`)
+      : st.pace100 ? `~${fmtPace(st.pace100)} /100 m` : '';
   const head = {
     warmup: lang === 'de' ? 'Aufwärmen' : 'Warm-up',
     cooldown: lang === 'de' ? 'Ausklang' : 'Cool-down',
@@ -735,7 +740,7 @@ export function stepText(st, lang = 'en', equip = 'none') {
   }[st.t];
   const approx = st.approxM ? `≈ ${fmtDist(st.approxM, lang)}` : '';
   // Label says what the step is ("hard", "tempo"); zone says how it should feel.
-  const what = lab && zone ? (ZONE_TEXT[st.zone].en.startsWith(st.label.en) ? zone : `${lab} — ${zone}`) : (lab || zone);
+  const what = lab && zone ? (ZONE_TEXT[st.zone].en.startsWith(st.label.en) ? zone : `${lab}, ${zone}`) : (lab || zone);
   return [head, amount, what, [speed, approx].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
 }
 

@@ -3,7 +3,7 @@ import { Store } from './store.js';
 import {
   generatePlan, nextMonday, addDays, WEEKDAYS, WEEKS, LENGTHS, PHASES, phaseOf,
   stepsToLines, weekSummary, isRecoveryWeek, isTestWeek,
-  DEFAULT_RUN_PACE, DEFAULT_BIKE_KMH, DEFAULT_SWIM_100, fmtPace, parseMinSec, ZONE_FEEL, zoneTarget,
+  DEFAULT_RUN_PACE, DEFAULT_BIKE_KMH, DEFAULT_SWIM_100, fmtPace, parseMinSec, ZONE_FEEL, EFFORT_NAME, zoneTarget,
 } from './plan.js';
 
 const store = new Store();
@@ -161,7 +161,7 @@ function applyTheme() {
   if (pref === 'auto') delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = pref;
   const meta = document.querySelector('meta[name=theme-color]');
-  if (meta) meta.content = dark ? '#101214' : '#0f6e64';
+  if (meta) meta.content = dark ? '#0e0f11' : '#f3f1ec';
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -207,10 +207,10 @@ function sessionMeta(s, withSport = true) {
 function sessionCard(s, ctx, { big = false } = {}) {
   const st = sessionStatus(s, ctx);
   const chip = {
-    done: `<span class="chip ok">✓ ${t('stDone')}</span>`,
+    done: `<span class="chip ok">${t('stDone')}</span>`,
     skipped: `<span class="chip muted">${t('stSkipped')}</span>`,
     missed: `<span class="chip muted">${t('stMissed')}</span>`,
-    onWatch: `<span class="chip watch">⌚ ${t('stOnWatch')}</span>`,
+    onWatch: `<span class="chip watch">${t('stOnWatch')}</span>`,
     waiting: `<span class="chip muted">${t('stWaiting')}</span>`,
     none: '',
   }[st];
@@ -219,8 +219,9 @@ function sessionCard(s, ctx, { big = false } = {}) {
     <button class="card session ${s.sport} ${big ? 'big' : ''} st-${st}" data-open="${esc(s.id)}">
       <span class="icon">${SPORT_ICON[s.sport]}</span>
       <span class="body">
+        <span class="kick">${t('sport_' + s.sport)}</span>
         <span class="title">${esc(name)}</span>
-        <span class="meta">${sessionMeta(s)}</span>
+        <span class="meta">${sessionMeta(s, false)}</span>
         ${chip ? `<span class="chiprow">${chip}</span>` : ''}
         ${big ? `<span class="desc">${esc(s.desc[lang()])}</span>` : ''}
       </span>
@@ -235,7 +236,7 @@ function renderToday(ctx) {
   const w = currentWeek(plan, today);
   let html = `<header class="hero">
       <div class="kicker">${fmtDate(today, { weekday: 'long', day: 'numeric', month: 'long' })}</div>
-      <h1>${t('weekOf', w, nWeeks(plan))}</h1>
+      <div class="wkline"><span class="wklab">${t('weekWord')}</span><span class="wkno">${w}</span><span class="wkof">/ ${nWeeks(plan)}</span></div>
       <div class="phase">${phaseLine(w, nWeeks(plan))}</div>
     </header>`;
 
@@ -442,8 +443,8 @@ function effortGuide(sport) {
   const p = store.get('profile') || {};
   const rows = [1, 2, 3, 4].map((z) => {
     const tg = zoneTarget(sport, z, p);
-    const val = tg.pace ? `~${fmtPace(tg.pace)} /km` : `~${tg.kmh} km/h`;
-    return `<tr><td><span class="zb z${z}">${lang() === 'de' ? 'Zone' : 'Zone'} ${z}</span></td><td>${esc(ZONE_FEEL[z][lang()])}</td><td class="num">${val}</td></tr>`;
+    const val = tg.pace ? `${fmtPace(tg.pace - 10)}–${fmtPace(tg.pace + 10)}<small>/km</small>` : `${tg.kmh - 1}–${tg.kmh + 1}<small>km/h</small>`;
+    return `<tr><td><span class="zb z${z}">${esc(EFFORT_NAME[z][lang()])}</span></td><td>${esc(ZONE_FEEL[z][lang()])}</td><td class="num">${val}</td></tr>`;
   }).join('');
   return `<details class="guide"><summary>${t('effortGuide')}</summary>
     <table>${rows}</table><p class="hint">${t('effortGuideHint')}</p></details>`;
@@ -534,7 +535,7 @@ function renderOnboarding() {
         const list = p.daySports[d] || [];
         return `<div class="sdrow ${list.length ? 'on' : ''}">
           <div class="sdday">${t('daysLong')[d]}${list.length ? '' : `<small>${t('restDay')}</small>`}</div>
-          <div class="sdchips">${SPORTS.map((sp) => `<button class="sdchip ${sp} ${list.includes(sp) ? 'on' : ''}" data-ds="${d}" data-sp="${sp}" aria-pressed="${list.includes(sp)}">${SPORT_ICON[sp]}<span>${t('sport_' + sp)}</span></button>`).join('')}</div>
+          <div class="sdchips">${SPORTS.map((sp) => `<button class="sdchip ${sp} ${list.includes(sp) ? 'on' : ''}" data-ds="${d}" data-sp="${sp}" aria-pressed="${list.includes(sp)}">${SPORT_ICON[sp]}<span>${t(sp === 'strength' ? 'chipGym' : 'sport_' + sp)}</span></button>`).join('')}</div>
         </div>`;
       }).join('')}</div>
       <div class="counts">${SPORTS.map((sp) => `<span class="sp ${sp}">${t('sport_' + sp)} ${daysWith(sp).length}×</span>`).join(' ')}</div>`;

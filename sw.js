@@ -1,5 +1,5 @@
 // Offline support: app files are cached; GitHub API calls always go to the network.
-const CACHE = 'tricoach-v1';
+const CACHE = 'tricoach-v2';
 const FILES = ['./', 'index.html', 'styles.css', 'app.js', 'plan.js', 'store.js', 'i18n.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
