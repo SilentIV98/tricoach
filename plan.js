@@ -223,7 +223,13 @@ export function allocate(p) {
 // ---------- session builders ----------
 function minutesFor(kind, level, w, cap, ctx) {
   const base = BASE[kind][level] ?? BASE[kind].some;
-  return Math.max(15, Math.min(round5(base * weekMult(w, ctx.n) * ctx.int.volume * ctx.adj), MAX_MIN[kind], cap));
+  const sport = kind.toLowerCase().includes('bike') ? 'bike' : kind === 'swim' ? 'swim' : 'run';
+  const sportVol = Number(ctx.sportVol?.[sport]) || 1; // set when she applies a review suggestion
+  const focus = ctx.focus?.[sport];
+  const focusVol = (kind === 'longRun' || kind === 'longBike')
+    ? (focus === 'endurance' ? 1.15 : focus === 'speed' ? 0.9 : 1)
+    : kind === 'swim' && focus === 'endurance' ? 1.1 : 1;
+  return Math.max(15, Math.min(round5(base * weekMult(w, ctx.n) * ctx.int.volume * ctx.adj * sportVol * focusVol), MAX_MIN[kind], cap));
 }
 
 const RUN_WALK = [[60, 90], [60, 90], [90, 90], [60, 90], [120, 60], [150, 60], [180, 60], [120, 60], [240, 60], [300, 60], [360, 60], [240, 60], [480, 60], [600, 60], [720, 60], [480, 60]];
@@ -313,7 +319,7 @@ function buildRun(type, w, cap, p, ctx) {
     steps = steadySteps(dur, 2, finish ? 600 : 0);
   } else if (type === 'run2' || rec || level === 'new') {
     // Easy run (and every run in a lighter week).
-    const strides = !rec && ctx.intensity === 'ambitious' && ph >= 1 && level !== 'new';
+    const strides = !rec && (ctx.intensity === 'ambitious' || ctx.focus.run === 'speed') && ph >= 1 && level !== 'new';
     if (strides) {
       name = L('Easy run + strides', 'Lockerer Lauf + Steigerungen');
       desc = L('Easy run, then 6 relaxed 20-second pick-ups to quick, light feet. Not a sprint.',
@@ -325,8 +331,9 @@ function buildRun(type, w, cap, p, ctx) {
       desc = L('Relaxed running in zone 2. If in doubt, go slower.', 'Entspannt in Zone 2 laufen. Im Zweifel langsamer.');
       steps = steadySteps(dur, 2);
     }
-  } else if (w % 2 === 1) {
-    // Quality run, odd weeks: tempo. Blocks get longer through the plan.
+  } else if (ctx.focus.run === 'endurance' ? true : ctx.focus.run === 'speed' ? w % 3 === 0 : w % 2 === 1) {
+    // Quality run: tempo (every week for endurance focus, every 3rd week for speed
+    // focus, otherwise alternating with intervals). Blocks get longer through the plan.
     const on = [300, 360, 480, 600][ph] + (level === 'good' ? 120 : 0);
     name = L('Tempo run', 'Tempolauf');
     desc = L('Blocks at a comfortably hard pace you could hold for about an hour, with easy jogging between.',
@@ -376,12 +383,17 @@ function buildBike(type, w, cap, p, ctx) {
     name = L('Endurance ride', 'Grundlagenfahrt');
     desc = L('Easy spinning in zone 2. Smooth pedalling, relaxed upper body.', 'Lockeres Fahren in Zone 2. Runder Tritt, entspannter Oberkörper.');
     steps = steadySteps(dur, 2);
+  } else if (ph === 1 && ctx.focus.bike === 'speed') {
+    name = L('Speed intervals', 'Tempo-Intervalle');
+    desc = L('Short hard efforts with easy spinning between, to build speed.',
+      'Kurze harte Abschnitte mit lockerem Kurbeln dazwischen, für mehr Tempo.');
+    steps = intervalSteps(dur, { on: 180, off: 180, reps: 5, zone: ctx.int.maxZone < 4 ? 3 : 4, onLabel: L('hard', 'hart') });
   } else if (ph === 1) {
     name = L('Cadence ride', 'Trittfrequenz-Fahrt');
     desc = L('Endurance ride with 1-minute spells of fast pedalling (about 100 rpm) on an easy gear.',
       'Grundlagenfahrt mit 1-Minuten-Abschnitten mit schnellem Treten (ca. 100 U/min) im leichten Gang.');
     steps = intervalSteps(dur, { on: 60, off: 120, reps: 6, zone: 2, onLabel: L('fast cadence ~100 rpm', 'hohe Trittfrequenz ~100 U/min') });
-  } else if (ph === 2 || ctx.int.maxZone < 4) {
+  } else if ((ph === 2 && ctx.focus.bike !== 'speed') || ctx.int.maxZone < 4 || ctx.focus.bike === 'endurance') {
     name = L('Tempo ride', 'Tempofahrt');
     desc = L('Longer blocks at a steady, moderate effort. Breathing deeper but under control.',
       'Längere Abschnitte mit gleichmäßiger, mittlerer Anstrengung. Tiefer atmen, aber kontrolliert.');
@@ -404,6 +416,8 @@ const SWIM = {
   techRep: { new: 50, some: 100, good: 100 },
   warm: { new: 100, some: 200, good: 300 },
   rep: { new: [25, 50, 75, 100], some: [100, 200, 100, 100], good: [200, 300, 100, 200] },
+  repEndurance: { new: [50, 75, 100, 150], some: [200, 300, 300, 400], good: [300, 400, 500, 400] },
+  repSpeed: { new: [25, 25, 50, 50], some: [50, 100, 50, 100], good: [100, 100, 50, 100] },
   rest: { new: [30, 30, 30, 30], some: [20, 20, 15, 20], good: [20, 20, 10, 20] },
 };
 // Swim drills, rotated week by week. Each has a one-line cue.
@@ -475,11 +489,13 @@ function buildSwim(type, w, cap, p, ctx) {
     } else {
       const drillN = ph <= 1 ? 4 : 0;
       const drill = DRILLS[(w + 4) % DRILLS.length];
-      const repM = rec ? SWIM.rep[level][0] : SWIM.rep[level][ph];
-      const rest = SWIM.rest[level][ph];
+      const focusSwim = ctx.focus.swim;
+      const repTable = focusSwim === 'endurance' ? SWIM.repEndurance : focusSwim === 'speed' ? SWIM.repSpeed : SWIM.rep;
+      const repM = rec ? repTable[level][0] : repTable[level][ph];
+      const rest = SWIM.rest[level][ph] + (focusSwim === 'speed' ? 10 : 0);
       const main = Math.max(repM, total - wu - cd - drillN * r);
       const reps = Math.max(1, Math.floor(main / repM));
-      const effortIdx = rec ? 0 : Math.min(ph, ctx.int.maxZone < 4 ? 2 : 3);
+      const effortIdx = rec ? 0 : Math.min(ph + (focusSwim === 'speed' ? 1 : 0), ctx.int.maxZone < 4 ? 2 : 3);
       const effort = SWIM_EFFORT[effortIdx];
       const pace100 = Math.round((base100 * [1.05, 1, 0.95, 0.92][effortIdx]) / 5) * 5;
       steps = [S.swimWarm(wu)];
@@ -571,20 +587,25 @@ function toDistance(s, p) {
       return { ...st, steps: st.steps.map((c) => conv(c, true, q)) };
     }
     if (!st.sec || st.t === 'rest' || st.zone == null) return st;
-    // Tempo and interval sets go fully by distance: efforts and the jog between.
+    // Recoveries between efforts stay timed and get no target.
+    if (st.t === 'recovery') return st;
+    // Warm-up and cool-down: distance only, no target.
+    if (st.t === 'warmup' || st.t === 'cooldown') {
+      const unit = s.sport === 'run' ? 500 : 1000;
+      const m = st.sec * v * (ZONE_SPEED[st.zone] || 1);
+      const { sec, ...rest } = st;
+      return { ...rest, m: Math.max(unit, Math.round(m / unit) * unit) };
+    }
+    // Tempo and interval efforts go by distance, with a pace/speed target.
     if (inRepeat && quality) {
-      const isRec = st.t === 'recovery';
-      const { m, tgt } = toTarget(isRec ? 'rec' : st.zone, st.sec);
-      const dist = s.sport === 'run'
-        ? (isRec ? Math.max(100, Math.round(m / 100) * 100) : nearest(RUN_REPS, m))
-        : Math.max(500, Math.round(m / 500) * 500);
+      const { m, tgt } = toTarget(st.zone, st.sec);
+      const dist = s.sport === 'run' ? nearest(RUN_REPS, m) : Math.max(500, Math.round(m / 500) * 500);
       const { sec, ...rest } = st;
       return { ...rest, m: dist, ...tgt, estSec: Math.round(dist / (m / sec)) };
     }
-    // Short efforts and recoveries stay timed, but get a target pace and rough distance.
-    if (st.t === 'recovery' || st.sec < (inRepeat ? 180 : 240)) {
-      const f = st.t === 'recovery' ? RECOVERY_SPEED : ZONE_SPEED[st.zone] || 1;
-      const sp = v * f;
+    // Short efforts (strides, cadence spells) stay timed, with a target and rough distance.
+    if (st.sec < (inRepeat ? 180 : 240)) {
+      const sp = v * (ZONE_SPEED[st.zone] || 1);
       const approxM = Math.round((st.sec * sp) / 10) * 10;
       return { ...st, ...(s.sport === 'run' ? { pace: Math.round(1000 / sp / 5) * 5 } : { kmh: Math.round(sp * 3.6) }), approxM };
     }
@@ -614,7 +635,7 @@ function addHowTo(s) {
   const offAmount = (lang) => (off?.m ? fmtDist(off.m, lang) : off ? fmtSec(off.sec, lang) : '');
   const target = on.pace ? `${fmtPace(on.pace - 10)}–${fmtPace(on.pace + 10)} /km` : on.kmh ? `${on.kmh - 1}–${on.kmh + 1} km/h` : '';
   const feel = { 3: L('comfortably hard, only short sentences', 'angenehm hart, nur kurze Sätze'), 4: L('breathing hard, only a few words', 'schwer atmen, nur ein paar Worte') }[on.zone] || L('', '');
-  const between = off ? L(`Between: ${offAmount('en')} very slow ${s.sport === 'run' ? 'jog or walk' : 'easy spinning'}.`,
+  const between = off ? L(`Between: ${offAmount('en')} ${s.sport === 'run' ? 'very slow jog or walk' : 'easy spinning'}.`,
     `Dazwischen: ${offAmount('de')} ${s.sport === 'run' ? 'sehr langsam traben oder gehen' : 'locker kurbeln'}.`) : L('', '');
   const how = L(
     `How: ${rep.n} efforts of ${amount('en')}${target ? ` at ${target}` : ''} (${feel.en}). ${between.en} Aim for the same pace on every rep; the last should feel hard but doable.`,
@@ -630,7 +651,7 @@ export function generatePlan(profile, { today } = {}) {
   const n = LENGTHS.includes(Number(p.weeks)) ? Number(p.weeks) : WEEKS;
   const intensity = INTENSITY[p.intensity] ? p.intensity : 'balanced';
   // volumeAdj: lowered automatically when she misses sessions (see app adaptPlan).
-  const ctx = { n, intensity, int: INTENSITY[intensity], adj: clamp(Number(p.volumeAdj) || 1, 0.7, 1.1) };
+  const ctx = { n, intensity, int: INTENSITY[intensity], adj: clamp(Number(p.volumeAdj) || 1, 0.7, 1.1), sportVol: p.sportVol || {}, focus: p.focus || {} };
   const { slots, warnings } = allocate(p);
   const sessions = [];
 

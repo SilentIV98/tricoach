@@ -124,6 +124,120 @@ function adaptPlan() {
   store.set('plan', next);
 }
 
+// ---------- workout review: planned vs actual ----------
+const EASY_TYPES = ['longRun', 'run2', 'longBike', 'bike2', 'swim2'];
+const isEasySession = (s) => EASY_TYPES.includes(s.type) || /^W\d+ (Easy|Endurance|Long)/.test(s.name.en) || (s.sport === 'swim' && !s.name.en.includes('test'));
+const fmtPaceKm = (secPerKm) => `${fmtPace(Math.round(secPerKm))} /km`;
+const fmtSwim = (secPer100) => `${fmtPace(Math.round(secPer100))} /100 m`;
+const fmtSpeed = (mps) => `${(mps * 3.6).toFixed(1)} km/h`;
+const fmtSpeedFor = (sport, mps) => (sport === 'run' ? fmtPaceKm(1000 / mps) : sport === 'swim' ? fmtSwim(100 / mps) : fmtSpeed(mps));
+
+export function reviewSession(s, a) {
+  if (!a) return null;
+  const plannedM = s.sport === 'swim' ? s.distance : s.km ? s.km * 1000 : null;
+  const plannedSec = s.minutes * 60;
+  const r = {
+    plannedM, plannedSec, plannedSpeed: plannedM ? plannedM / plannedSec : null,
+    actualM: a.distanceM || null, actualSec: a.durationSec || null, hr: a.avgHr,
+    notes: [],
+  };
+  r.actualSpeed = r.actualM && r.actualSec ? r.actualM / r.actualSec : null;
+  if (s.sport === 'strength') { r.notes.push({ k: 'strengthDone' }); return r; }
+  if (r.plannedM && r.actualM) {
+    r.distRatio = r.actualM / r.plannedM;
+    if (r.distRatio < 0.85) r.notes.push({ k: 'shorter', pct: Math.round((1 - r.distRatio) * 100) });
+    else if (r.distRatio > 1.15) r.notes.push({ k: 'longer', pct: Math.round((r.distRatio - 1) * 100) });
+  }
+  if (r.plannedSpeed && r.actualSpeed && !s.timeBased) {
+    r.speedRatio = r.actualSpeed / r.plannedSpeed;
+    const easy = isEasySession(s);
+    if (r.speedRatio > 1.06) r.notes.push({ k: easy ? 'fasterEasy' : 'faster', pct: Math.round((r.speedRatio - 1) * 100) });
+    else if (r.speedRatio < 0.92) r.notes.push({ k: easy ? 'slowerEasy' : 'slower', pct: Math.round((1 - r.speedRatio) * 100) });
+  }
+  if (!r.notes.length) r.notes.push({ k: 'onTarget' });
+  return r;
+}
+
+function reviewBlock(s, a) {
+  const r = reviewSession(s, a);
+  if (!r) return '';
+  const rows = [];
+  if (r.actualM) rows.push([t('rvDistance'), s.sport === 'swim' ? `${Math.round(r.actualM)} m` : `${(r.actualM / 1000).toFixed(1)} km`, r.plannedM ? (s.sport === 'swim' ? `${r.plannedM} m` : `${(r.plannedM / 1000).toFixed(1)} km`) : '–']);
+  if (r.actualSec) rows.push([t('rvTime'), `${Math.round(r.actualSec / 60)} ${t('min')}`, `~${s.minutes} ${t('min')}`]);
+  if (r.actualSpeed && s.sport !== 'strength') rows.push([s.sport === 'bike' ? t('rvSpeed') : t('rvPace'), fmtSpeedFor(s.sport, r.actualSpeed), r.plannedSpeed ? `~${fmtSpeedFor(s.sport, r.plannedSpeed)}` : '–']);
+  if (r.hr) rows.push([t('rvHr'), `${r.hr}`, '']);
+  const good = r.notes.every((n) => ['onTarget', 'strengthDone', 'faster', 'slowerEasy'].includes(n.k));
+  return `<div class="review ${good ? 'good' : 'off'}">
+    <div class="rvhead">${t('rvTitle')} · ${esc(a.name)}</div>
+    <table><thead><tr><th></th><th>${t('done')}</th><th>${t('planned')}</th></tr></thead><tbody>
+      ${rows.map(([k, v, pl]) => `<tr><td>${k}</td><td class="num">${v}</td><td class="num muted">${pl}</td></tr>`).join('')}
+    </tbody></table>
+    <ul>${r.notes.map((n) => `<li>${esc(t('rv_' + n.k, n))}</li>`).join('')}</ul>
+  </div>`;
+}
+
+// Patterns over the last 3 weeks -> suggestions she can apply with one tap.
+function buildSuggestions(ctx) {
+  const since = addDays(ctx.today, -21);
+  const out = [];
+  const dismissed = store.settings.dismissed || {};
+  const profile = store.get('profile') || {};
+  for (const sport of ['run', 'bike', 'swim']) {
+    const ratios = ctx.sessions
+      .filter((s) => s.sport === sport && s.date >= since && s.date < ctx.today && ctx.matched[s.id])
+      .map((s) => reviewSession(s, ctx.matched[s.id])?.distRatio)
+      .filter((x) => x);
+    if (ratios.length < 3) continue;
+    const med = median(ratios);
+    const cur = Number(profile.sportVol?.[sport]) || 1;
+    let sug = null;
+    if (med < 0.85 && cur > 0.65) sug = { sport, kind: 'shorter', factor: 0.9, pct: Math.round((1 - med) * 100), n: ratios.length };
+    if (med > 1.15 && cur < 1.35) sug = { sport, kind: 'longer', factor: 1.1, pct: Math.round((med - 1) * 100), n: ratios.length };
+    if (!sug) continue;
+    const key = `${sport}-${sug.kind}`;
+    if (dismissed[key] && dayDiff(dismissed[key], ctx.today) < 14) continue;
+    out.push({ ...sug, key });
+  }
+  return out;
+}
+
+function summaryLine(ctx) {
+  const since = addDays(ctx.today, -21);
+  const past = ctx.sessions.filter((s) => s.date >= since && s.date < ctx.today && s.date >= (ctx.plan.startDate || ''));
+  if (!past.length) return '';
+  const done = past.filter((s) => sessionStatus(s, ctx) === 'done').length;
+  const parts = [t('sumDone', done, past.length)];
+  for (const sport of ['run', 'bike', 'swim']) {
+    const rs = past.filter((s) => s.sport === sport && ctx.matched[s.id]).map((s) => reviewSession(s, ctx.matched[s.id])?.speedRatio).filter((x) => x);
+    if (rs.length >= 2) {
+      const d = Math.round((median(rs) - 1) * 100);
+      parts.push(t('sumSpeed', t('sport_' + sport), d));
+    }
+  }
+  return parts.join(' · ');
+}
+
+function suggestionCards(list) {
+  return list.map((g) => `<div class="note sug">
+    <div>${esc(t('sug_' + g.kind, { ...g, sportName: t('sport_' + g.sport) }))}</div>
+    <div class="btnrow"><button class="btn" data-dismiss="${g.key}">${t('sugIgnore')}</button><button class="btn primary" data-apply="${g.key}">${t('sugApply')}</button></div>
+  </div>`).join('');
+}
+
+function applySuggestion(key) {
+  const ctx = context();
+  const g = buildSuggestions(ctx).find((x) => x.key === key);
+  if (!g) return;
+  const p = { ...store.get('profile') };
+  p.sportVol = { ...(p.sportVol || {}) };
+  p.sportVol[g.sport] = Math.round((Number(p.sportVol[g.sport]) || 1) * g.factor * 100) / 100;
+  const next = rebuildFuture(ctx.plan, p, ctx.today);
+  next.adaptLog = [...(ctx.plan.adaptLog || []), { date: ctx.today, changes: [{ kind: 'sportVol', sport: g.sport, pct: Math.round((g.factor - 1) * 100) }] }].slice(-20);
+  store.set('profile', p);
+  store.set('plan', next);
+  store.saveSettings({ dismissed: { ...(store.settings.dismissed || {}), [key]: ctx.today } });
+}
+
 function sessionStatus(s, ctx) {
   if (s.status === 'skipped') return 'skipped';
   if (s.status === 'done' || ctx.matched[s.id]) return 'done';
@@ -154,6 +268,31 @@ function currentWeek(plan, today) {
 let tab = 'today';
 let planWeek = null;
 let ob = null; // onboarding state
+let pickedDay = null; // day chosen in Today's week strip
+
+// ---------- phone back button ----------
+// One extra history entry is kept while there is somewhere to go back to, so
+// Android's back button steps back inside the app instead of closing it.
+let closer = null; // closes the open sheet or dialog
+let ignorePop = false;
+const canGoBack = () => Boolean(closer) || (ob ? (ob.step > 0 || (ob.rebuild && Boolean(store.get('plan')))) : tab !== 'today' || Boolean(pickedDay));
+function syncBackTrap() {
+  if (ignorePop) return; // a back step is already on its way
+  const trapped = Boolean(history.state && history.state.trap);
+  if (canGoBack() && !trapped) history.pushState({ trap: 1 }, '');
+  else if (!canGoBack() && trapped) { ignorePop = true; history.back(); }
+}
+window.addEventListener('popstate', () => {
+  if (ignorePop) { ignorePop = false; return; }
+  if (closer) closer();
+  else if (ob) {
+    if (ob.rebuild && ob.step <= 1 && store.get('plan')) ob = null;
+    else if (ob.step > 0) ob.step--;
+    render();
+  } else if (pickedDay) { pickedDay = null; render(); }
+  else if (tab !== 'today') { tab = 'today'; planWeek = null; render(); window.scrollTo(0, 0); }
+  syncBackTrap();
+});
 
 function applyTheme() {
   const pref = store.settings.theme || 'auto';
@@ -172,6 +311,7 @@ function render() {
   if (ob || !store.get('plan')) {
     if (!ob) ob = newOnboarding();
     app.innerHTML = renderOnboarding();
+    syncBackTrap();
     return;
   }
   const ctx = context();
@@ -186,13 +326,14 @@ function render() {
     </nav>`;
   const on = $('.wk.on');
   if (on) on.scrollIntoView({ inline: 'center', block: 'nearest' });
+  syncBackTrap();
 }
 
 const TAB_ICON = {
-  today: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  today: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 13.5V9.5M9.5 2.5h5M12 2.5V6M18.5 6.5l1.5-1.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   plan: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 10h18M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   progress: '<svg viewBox="0 0 24 24"><path d="M4 20V12M10 20V6M16 20v-9M22 20H2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-  settings: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  settings: '<svg viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="15" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="12" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>',
 };
 
 const fmtKm = (km) => (lang() === 'de' ? String(km).replace('.', ',') : String(km));
@@ -251,6 +392,9 @@ function renderToday(ctx) {
     html += `<div class="note adapt"><strong>${t('adaptTitle')}</strong><ul>${lastAdapt.changes.map((c) => `<li>${esc(t('adapt_' + c.kind, c))}</li>`).join('')}</ul></div>`;
   }
 
+  const sugCount = buildSuggestions(ctx).length;
+  if (sugCount) html += `<button class="note sug link" data-tab="progress">${t('sugPointer', sugCount)} →</button>`;
+
   const todays = sessions.filter((s) => s.date === today).sort((a, b) => a.order - b.order);
   if (todays.length) {
     html += todays.map((s) => sessionCard(s, ctx, { big: true })).join('');
@@ -264,8 +408,10 @@ function renderToday(ctx) {
     html += `<h2>${t('nextUp')} · ${fmtDate(nd)}</h2>` + next.filter((s) => s.date === nd).map((s) => sessionCard(s, ctx)).join('');
   }
 
-  // This week's progress
+  // This week's progress; tap a day to see its sessions here.
   const wk = sessions.filter((s) => s.week === w);
+  const weekDates = WEEKDAYS.map((_, i) => addDays(plan.startDate, (w - 1) * 7 + i));
+  const picked = weekDates.includes(pickedDay) ? pickedDay : today;
   const planned = wk.reduce((a, s) => a + s.minutes, 0);
   const done = wk.filter((s) => sessionStatus(s, ctx) === 'done').reduce((a, s) => {
     const act = ctx.matched[s.id];
@@ -279,8 +425,12 @@ function renderToday(ctx) {
       <div class="dots">${WEEKDAYS.map((d, i) => {
         const date = addDays(plan.startDate, (w - 1) * 7 + i);
         const list = wk.filter((s) => s.date === date);
-        return `<div class="dot-day ${date === today ? 'today' : ''}"><span class="dl">${t('days')[d]}</span>${list.map((s) => `<i class="dot ${s.sport} st-${sessionStatus(s, ctx)}"></i>`).join('') || '<i class="dot rest"></i>'}</div>`;
+        return `<button class="dot-day ${date === today ? 'today' : ''} ${date === picked ? 'picked' : ''}" data-pick="${date}" aria-pressed="${date === picked}"><span class="dl">${t('days')[d]}</span>${list.map((s) => `<i class="dot ${s.sport} st-${sessionStatus(s, ctx)}"></i>`).join('') || '<i class="dot rest"></i>'}</button>`;
       }).join('')}</div>
+      ${picked !== today ? `<div class="pickday">
+        <div class="pickhead">${fmtDate(picked, { weekday: 'long', day: 'numeric', month: 'long' })}</div>
+        ${wk.filter((s) => s.date === picked).sort((a, b) => a.order - b.order).map((s) => sessionCard(s, ctx)).join('') || `<div class="restline">${t('restDay')}</div>`}
+      </div>` : `<p class="hint tapnote">${t('tapDay')}</p>`}
     </div>`;
   if (!store.connected) html += `<p class="hint">${t('notConnected')}</p>`;
   return html;
@@ -329,7 +479,24 @@ function renderProgress(ctx) {
       ${r.w <= cw ? `<rect x="${x + 3}" y="${H - 16 - hd}" width="${w - 6}" height="${hd}" rx="2" class="bd"/>` : ''}
       <text x="${x + w / 2}" y="${H - 3}" text-anchor="middle" class="${r.w === cw ? 'cur' : ''}">${r.w}</text>`;
   }).join('');
-  let html = `<header class="hero small"><h1>${t('tabProgress')}</h1></header>
+  let html = `<header class="hero small"><h1>${t('tabProgress')}</h1></header>`;
+  const sum = summaryLine(ctx);
+  const sugs = buildSuggestions(ctx);
+  html += `<h2>${t('rvSection')}</h2>`;
+  if (sum) html += `<p class="sumline">${esc(sum)}</p>`;
+  html += suggestionCards(sugs);
+  const pastSessions = sessions.filter((s) => s.date < today || (s.date === today && ctx.matched[s.id]))
+    .sort((a, b) => b.date.localeCompare(a.date) || b.order - a.order).slice(0, 10);
+  html += pastSessions.length ? `<div class="card list rvlist">${pastSessions.map((s) => {
+    const st = sessionStatus(s, ctx);
+    const r = reviewSession(s, ctx.matched[s.id]);
+    const verdict = r ? t('rvShort_' + r.notes[0].k, r.notes[0]) : t('st' + st[0].toUpperCase() + st.slice(1));
+    const cls = !r ? 'muted' : ['onTarget', 'strengthDone', 'faster', 'slowerEasy'].includes(r.notes[0].k) ? 'ok' : 'off';
+    return `<button class="row act" data-open="${esc(s.id)}"><span class="icon ${s.sport}">${SPORT_ICON[s.sport]}</span>
+      <span class="grow"><strong>${esc(s.name[lang()].replace(/^W\d+ /, '').replace(/ · \d+ m$/, ''))}</strong><small>${fmtDate(s.date)}${r && r.actualM ? ` · ${s.sport === 'swim' ? `${Math.round(r.actualM)} m` : `${(r.actualM / 1000).toFixed(1)} km`}${r.plannedM ? ` / ${s.sport === 'swim' ? `${r.plannedM} m` : `${(r.plannedM / 1000).toFixed(1)} km`}` : ''}` : ''}</small></span>
+      <span class="chip ${cls}">${esc(verdict)}</span></button>`;
+  }).join('')}</div>` : `<p class="hint">${t('rvNone')}</p>`;
+  html += `
     <h2>${t('weeklyMinutes')}</h2>
     <div class="card chart"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${t('weeklyMinutes')}">${bars}</svg>
       <div class="legend"><span><i class="lp"></i>${t('planned')}</span><span><i class="ld"></i>${t('done')}</span></div>
@@ -345,13 +512,14 @@ function renderProgress(ctx) {
       </div>`).join('')}</div>`;
   }
 
-  const acts = (store.get('activities') || []).slice().sort((a, b) => b.start.localeCompare(a.start)).slice(0, 12);
-  html += `<h2>${t('recent')}</h2>`;
+  const matchedIds = new Set(Object.values(ctx.matched).map((a) => a.id));
+  const acts = (store.get('activities') || []).filter((a) => !matchedIds.has(a.id)).sort((a, b) => b.start.localeCompare(a.start)).slice(0, 12);
+  html += `<h2>${t('unplanned')}</h2>`;
   html += acts.length ? `<div class="card list">${acts.map((a) => {
     const sp = activitySport(a.typeKey);
     return `<div class="row act"><span class="icon ${sp}">${SPORT_ICON[sp] || ''}</span>
       <span class="grow"><strong>${esc(a.name)}</strong><small>${fmtDate(a.date)} · ${Math.round(a.durationSec / 60)} ${t('min')}${a.distanceM ? ` · ${(a.distanceM / (sp === 'swim' ? 1 : 1000)).toFixed(sp === 'swim' ? 0 : 1)} ${sp === 'swim' ? 'm' : 'km'}` : ''}${a.avgHr ? ` · ♥ ${a.avgHr}` : ''}</small></span></div>`;
-  }).join('')}</div>` : `<p class="hint">${t('noActivities')}</p>`;
+  }).join('')}</div>` : `<p class="hint">${t('noUnplanned')}</p>`;
   return html;
 }
 
@@ -406,7 +574,7 @@ function openSheet(id) {
         <div class="meta">${sessionMeta(s, false)}</div></div></div>
       <p>${esc(s.desc[lang()])}</p>
       ${s.how ? `<div class="note how">${esc(s.how[lang()])}</div>` : ''}
-      ${act ? `<div class="note ok">✓ ${esc(act.name)} · ${Math.round(act.durationSec / 60)} ${t('min')}${act.avgHr ? ` · ♥ ${act.avgHr}` : ''}</div>` : ''}
+      ${act ? reviewBlock(s, act) : ''}
       <h4>${t('steps')}</h4>
       <ol class="steps">${lines.map((l) => `<li>${esc(l.text)}${l.children ? `<ul>${l.children.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>` : ''}</li>`).join('')}</ol>
       ${s.sport === 'run' || s.sport === 'bike' ? effortGuide(s.sport) : ''}
@@ -424,7 +592,9 @@ function openSheet(id) {
     </div>`;
   document.body.appendChild(sheet);
   requestAnimationFrame(() => sheet.classList.add('open'));
-  const close = () => { sheet.classList.remove('open'); setTimeout(() => sheet.remove(), 200); };
+  const close = () => { closer = null; sheet.classList.remove('open'); setTimeout(() => sheet.remove(), 200); syncBackTrap(); };
+  closer = close;
+  syncBackTrap();
   sheet.addEventListener('click', async (e) => {
     if (e.target === sheet || e.target.closest('[data-close]')) return close();
     const mv = e.target.closest('[data-move]');
@@ -469,7 +639,9 @@ function askConfirm(text) {
       <div class="btnrow"><button class="btn" data-no>${t('cancel')}</button><button class="btn primary" data-yes>${t('ok')}</button></div></div>`;
     document.body.appendChild(wrap);
     requestAnimationFrame(() => wrap.classList.add('open'));
-    const done = (v) => { wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 200); resolve(v); };
+    const done = (v) => { closer = null; wrap.classList.remove('open'); setTimeout(() => wrap.remove(), 200); resolve(v); syncBackTrap(); };
+    closer = () => done(false);
+    syncBackTrap();
     wrap.addEventListener('click', (e) => {
       if (e.target.closest('[data-yes]')) done(true);
       else if (e.target === wrap || e.target.closest('[data-no]')) done(false);
@@ -492,7 +664,7 @@ function newOnboarding(existing) {
     longBikeDay: 'sat', longRunDay: 'sun',
     swimLevel: 'some', bikeLevel: 'some', bikeSetup: 'outdoor', runLevel: 'some',
     strengthEquip: 'none', poolLength: 25,
-    weeks: 16, intensity: 'balanced',
+    weeks: 16, intensity: 'balanced', focus: { run: 'none', bike: 'none', swim: 'none' },
     startDate: nextMonday(addDays(todayIso(), 1)),
   };
   const merged = structuredClone(p ? { ...base, ...p, startDate: base.startDate } : base);
@@ -501,7 +673,7 @@ function newOnboarding(existing) {
   return { step: existing || p ? 1 : 0, p: merged, rebuild: Boolean(existing || p) };
 }
 
-const OB_STEPS = ['welcome', 'level', 'length', 'intensity', 'days', 'details', 'start'];
+const OB_STEPS = ['welcome', 'level', 'length', 'intensity', 'focus', 'days', 'details', 'start'];
 const SPORTS = ['swim', 'bike', 'run', 'strength'];
 
 function daySportsFromPlan(plan) {
@@ -559,6 +731,13 @@ function renderOnboarding() {
   } else if (name === 'length') {
     body = `<h1>${t('obLengthTitle')}</h1><p class="hint">${t('obLengthHint')}</p>
       ${choice('weeks', LENGTHS.map((n) => [n, t('weeksN', n), t('weeksSub' + n)]), p.weeks)}`;
+  } else if (name === 'focus') {
+    const f = p.focus || {};
+    const opts = (sp) => ['none', 'endurance', 'speed'].map((k) => [k, t('focus_' + k), t(`focus_${k}_${sp}`)]);
+    body = `<h1>${t('obFocusTitle')}</h1><p class="hint">${t('obFocusHint')}</p>
+      <h2 class="sporth run">${SPORT_ICON.run}${t('sport_run')}</h2>${choice('focus.run', opts('run'), f.run || 'none', true)}
+      <h2 class="sporth bike">${SPORT_ICON.bike}${t('sport_bike')}</h2>${choice('focus.bike', opts('bike'), f.bike || 'none', true)}
+      <h2 class="sporth swim">${SPORT_ICON.swim}${t('sport_swim')}</h2>${choice('focus.swim', opts('swim'), f.swim || 'none', true)}`;
   } else if (name === 'intensity') {
     body = `<h1>${t('obIntensityTitle')}</h1>
       ${choice('intensity', ['gentle', 'balanced', 'ambitious'].map((k) => [k, t('int_' + k), t('int_' + k + 'Sub')]), p.intensity)}`;
@@ -577,6 +756,7 @@ function renderOnboarding() {
           return s ? `<span class="sp ${s.sport}">${esc(s.name[lang()].replace(/^W1 /, '').replace(/ · .*/, ''))}</span>` : '';
         }).join(' + ')}</span></div>`).join('')}
         <p class="meta">${t('weeksN', nWeeks(preview))} · ${t('int_' + preview.intensity)} · ${t('weekOf', 1, nWeeks(preview))}: ${w1.minutes} ${t('min')}</p>
+        ${['run', 'bike', 'swim'].filter((sp) => p.focus?.[sp] && p.focus[sp] !== 'none').map((sp) => `<span class="sp ${sp}">${t('sport_' + sp)}: ${t('focus_' + p.focus[sp])}</span>`).join(' ')}
       </div>
       ${preview.warnings.map((w) => `<div class="note warn">${t('warn_' + w)}</div>`).join('')}`;
   }
@@ -649,10 +829,13 @@ async function saveAndSync() {
 document.addEventListener('click', async (e) => {
   const el = e.target.closest('button, [data-tab]');
   if (!el) return;
-  if (el.dataset.tab) { tab = el.dataset.tab; planWeek = null; render(); window.scrollTo(0, 0); return; }
+  if (el.dataset.tab) { tab = el.dataset.tab; planWeek = null; pickedDay = null; render(); window.scrollTo(0, 0); return; }
   if (el.dataset.themeSet) { store.saveSettings({ theme: el.dataset.themeSet }); render(); return; }
   if (el.dataset.lang) { store.saveSettings({ lang: el.dataset.lang }); if (ob) ob.p.lang = el.dataset.lang; render(); return; }
   if (el.dataset.week) { planWeek = Number(el.dataset.week); render(); return; }
+  if (el.dataset.apply) { applySuggestion(el.dataset.apply); render(); saveAndSync(); toast(t('sugApplied')); return; }
+  if (el.dataset.dismiss) { store.saveSettings({ dismissed: { ...(store.settings.dismissed || {}), [el.dataset.dismiss]: todayIso() } }); render(); return; }
+  if (el.dataset.pick) { pickedDay = pickedDay === el.dataset.pick ? null : el.dataset.pick; render(); return; }
   if (el.dataset.open) { openSheet(el.dataset.open); return; }
 
   if (ob) {
@@ -665,7 +848,8 @@ document.addEventListener('click', async (e) => {
     }
     if (el.dataset.set) {
       const v = el.dataset.val;
-      p[el.dataset.set] = ['strength', 'poolLength', 'weeks'].includes(el.dataset.set) ? Number(v) : v;
+      if (el.dataset.set.startsWith('focus.')) p.focus = { ...(p.focus || {}), [el.dataset.set.slice(6)]: v };
+      else p[el.dataset.set] = ['strength', 'poolLength', 'weeks'].includes(el.dataset.set) ? Number(v) : v;
       render(); return;
     }
     if (el.dataset.ob === 'next') { fixProfile(p); ob.step++; render(); window.scrollTo(0, 0); return; }
